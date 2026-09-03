@@ -4,16 +4,17 @@ import logging
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-def process_video_to_circle(input_path: str, output_path: str, resolution: int = 400):
+def process_video_to_circle(input_path: str, output_path: str, resolution: int = 640, crf: int = 20, preset: str = 'fast'):
     """
     Конвертирует видео в кружок, автоматически обрезая центр.
+    Повышено качество (640x640, CRF 20, Lanczos) и нормализован/усилен звук (EBU R128 loudnorm, 192k AAC).
     Корректно обрабатывает файлы без звуковой дорожки.
     """
     if not os.path.exists(input_path):
         logging.error(f"Файл не найден: {input_path}")
         return False
 
-    logging.info(f"Начинаю обработку видео: {input_path}")
+    logging.info(f"Начинаю обработку видео: {input_path} (качество: {resolution}x{resolution}, crf: {crf})")
     try:
         # Узнаем размеры видео и проверяем наличие аудио
         probe = ffmpeg.probe(input_path)
@@ -28,31 +29,53 @@ def process_video_to_circle(input_path: str, output_path: str, resolution: int =
         
         video = (
             stream.video
-            # Эта формула FFmpeg идеально вырезает квадрат из центра любого видео
+            # Формула FFmpeg идеально вырезает квадрат из центра любого видео
             .crop('(in_w-min(in_w,in_h))/2', '(in_h-min(in_w,in_h))/2', side, side)
-            .filter('scale', width=resolution, height=resolution)
+            .filter('scale', width=resolution, height=resolution, flags='lanczos')
         )
         
         logging.info("Запуск FFmpeg для конвертации...")
 
         if has_audio:
-            logging.info("Обнаружена аудиодорожка. Конвертирую вместе с аудио.")
-            audio = stream.audio
-            (
-                ffmpeg
-                .output(video, audio, output_path,
+            logging.info("Обнаружена аудиодорожка. Применяю нормализацию и усиление звука (loudnorm)...")
+            try:
+                # loudnorm выравнивает громкость под мобильные стандарты (-14 LUFS) и защищает от клиппинга
+                audio = stream.audio.filter('loudnorm', I=-14, TP=-1.5, LRA=11)
+                (
+                    ffmpeg
+                    .output(
+                        video, audio, output_path,
                         vcodec='libx264', acodec='aac', pix_fmt='yuv420p',
-                        crf=23, preset='medium', shortest=None)
-                .overwrite_output()
-                .run(capture_stdout=True, capture_stderr=True)
-            )
+                        crf=crf, preset=preset, maxrate='2500k', bufsize='5000k',
+                        movflags='+faststart', **{'b:a': '192k', 'ar': '48000', 'shortest': None}
+                    )
+                    .overwrite_output()
+                    .run(capture_stdout=True, capture_stderr=True)
+                )
+            except ffmpeg.Error as norm_err:
+                logging.warning(f"Ошибка применения loudnorm ({norm_err}), выполняю без нормализации звука...")
+                audio = stream.audio
+                (
+                    ffmpeg
+                    .output(
+                        video, audio, output_path,
+                        vcodec='libx264', acodec='aac', pix_fmt='yuv420p',
+                        crf=crf, preset=preset, maxrate='2500k', bufsize='5000k',
+                        movflags='+faststart', **{'b:a': '192k', 'ar': '48000', 'shortest': None}
+                    )
+                    .overwrite_output()
+                    .run(capture_stdout=True, capture_stderr=True)
+                )
         else:
             logging.info("Аудиодорожка не найдена. Конвертирую только видео.")
             (
                 ffmpeg
-                .output(video, output_path,
-                        vcodec='libx264', pix_fmt='yuv420p',
-                        crf=23, preset='medium', an=None) # an=None отключает аудио в выводе
+                .output(
+                    video, output_path,
+                    vcodec='libx264', pix_fmt='yuv420p',
+                    crf=crf, preset=preset, maxrate='2500k', bufsize='5000k',
+                    movflags='+faststart', an=None
+                )
                 .overwrite_output()
                 .run(capture_stdout=True, capture_stderr=True)
             )
@@ -61,7 +84,8 @@ def process_video_to_circle(input_path: str, output_path: str, resolution: int =
         return True
 
     except ffmpeg.Error as e:
-        logging.error("Ошибка FFmpeg:\n" + e.stderr.decode('utf-8'))
+        err_msg = e.stderr.decode('utf-8') if e.stderr else str(e)
+        logging.error("Ошибка FFmpeg:\n" + err_msg)
         return False
     except Exception as e:
         logging.error(f"Произошла непредвиденная ошибка: {e}", exc_info=True)
