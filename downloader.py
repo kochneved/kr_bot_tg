@@ -51,6 +51,18 @@ def _sync_download(url: str, output_path: str) -> dict:
         'noplaylist': True,
         'socket_timeout': 25,
     }
+    # Проверяем наличие файла cookies для обхода блокировок Instagram
+    cookie_paths = [
+        os.getenv('COOKIES_PATH', ''),
+        'data/cookies.txt',
+        '/app/data/cookies.txt',
+        'cookies.txt'
+    ]
+    for cp in cookie_paths:
+        if cp and os.path.exists(cp):
+            ydl_opts['cookiefile'] = cp
+            break
+
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -79,7 +91,13 @@ def _sync_download(url: str, output_path: str) -> dict:
                 'duration': duration
             }
     except yt_dlp.utils.DownloadError as e:
-        logger.warning(f"Ошибка yt-dlp при скачивании {url}: {e}")
+        err_str = str(e)
+        logger.warning(f"Ошибка yt-dlp при скачивании {url}: {err_str}")
+        if 'instagram.com' in url.lower() and ('429' in err_str or 'login' in err_str.lower() or 'checkpoint' in err_str.lower()):
+            return {
+                'success': False,
+                'error': 'Instagram заблокировал анонимный запрос с сервера (HTTP 429). Нужен файл cookies или прокси. TikTok и Shorts работают стабильно.'
+            }
         return {'success': False, 'error': 'Не удалось скачать видео. Возможно, профиль приватный или видео удалено.'}
     except Exception as e:
         logger.error(f"Непредвиденная ошибка при скачивании {url}: {e}", exc_info=True)
