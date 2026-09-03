@@ -14,7 +14,7 @@ from aiogram.types import FSInputFile, Message, InlineKeyboardMarkup, InlineKeyb
 from aiogram.exceptions import TelegramBadRequest
 
 # Импорт твоих модулей
-from converter import process_video_to_circle
+from converter import process_video_to_circle, compress_video_to_size
 from database import init_db, add_or_update_user, count_total_users
 from downloader import extract_video_url, download_video
 
@@ -219,10 +219,18 @@ async def handle_text_link(message: Message):
     duration = download_res.get('duration', 0)
 
     try:
-        # Лимит Telegram на отправку обычного видео ботом (50 МБ)
-        if os.path.getsize(filepath) > 50 * 1024 * 1024:
-            await status_msg.edit_text("❌ Скачанное видео превышает лимит отправки Telegram (50 МБ).")
-            return
+        # Если видео больше 48 МБ — сжимаем его до 45 МБ через FFmpeg перед отправкой
+        if os.path.getsize(filepath) > 48 * 1024 * 1024:
+            await status_msg.edit_text("⏳ Видео больше 50 МБ, оптимизирую для Telegram...")
+            compressed_path = os.path.join(temp_dir, f"cmp_{uuid.uuid4()}.mp4")
+            compressed_success = await asyncio.to_thread(compress_video_to_size, filepath, compressed_path, 45)
+            if compressed_success and os.path.exists(compressed_path) and os.path.getsize(compressed_path) <= 50 * 1024 * 1024:
+                await safe_remove(filepath)
+                filepath = compressed_path
+            else:
+                await safe_remove(compressed_path)
+                await status_msg.edit_text("❌ Видео слишком тяжелое и превышает лимит Telegram (50 МБ).")
+                return
 
         # Инлайн-кнопка для создания кружка в 1 клик
         keyboard = InlineKeyboardMarkup(

@@ -8,3 +8,5 @@ data/
 *.db
 *.bak
 .DS_Store
+*cookies*
+*.txt

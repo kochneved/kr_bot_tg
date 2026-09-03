@@ -42,14 +42,14 @@ def _sync_download(url: str, output_path: str) -> dict:
     Для TikTok автоматически забирает видео без водяных знаков.
     """
     ydl_opts = {
-        'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
+        'format': 'bestvideo[filesize<48M][ext=mp4]+bestaudio[ext=m4a]/best[filesize<48M]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
         'outtmpl': output_path,
         'merge_output_format': 'mp4',
-        'max_filesize': 50 * 1024 * 1024,  # лимит 50 МБ для Telegram
+        'max_filesize': 150 * 1024 * 1024,  # скачиваем до 150 МБ, более 50 МБ сожмем на лету
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
-        'socket_timeout': 25,
+        'socket_timeout': 30,
     }
     # Проверяем наличие файла cookies для обхода блокировок Instagram
     cookie_paths = [
