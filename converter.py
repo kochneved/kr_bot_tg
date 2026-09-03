@@ -4,10 +4,11 @@ import logging
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-def process_video_to_circle(input_path: str, output_path: str, resolution: int = 640, crf: int = 20, preset: str = 'fast'):
+def process_video_to_circle(input_path: str, output_path: str, resolution: int = 640, crf: int = 20, preset: str = 'fast', max_duration: int = 60):
     """
     Конвертирует видео в кружок, автоматически обрезая центр.
     Повышено качество (640x640, CRF 20, Lanczos) и нормализован/усилен звук (EBU R128 loudnorm, 192k AAC).
+    При превышении max_duration (по умолчанию 60 сек) автоматически обрезает первые 60 секунд.
     Корректно обрабатывает файлы без звуковой дорожки.
     """
     if not os.path.exists(input_path):
@@ -22,6 +23,19 @@ def process_video_to_circle(input_path: str, output_path: str, resolution: int =
         # Проверяем, есть ли в файле аудиопоток
         has_audio = any(s['codec_type'] == 'audio' for s in probe['streams'])
         
+        # Длительность видео
+        duration_val = 0.0
+        try:
+            if 'duration' in video_info:
+                duration_val = float(video_info['duration'])
+            elif 'duration' in probe.get('format', {}):
+                duration_val = float(probe['format']['duration'])
+        except Exception:
+            duration_val = 0.0
+
+        # Ограничение длительности для Telegram Video Note (макс 60 секунд)
+        duration_limit_kwargs = {'t': max_duration} if (max_duration > 0 and duration_val > max_duration) else {}
+
         # Размер стороны квадрата равен меньшей из сторон видео
         side = min(int(video_info['width']), int(video_info['height']))
 
@@ -47,7 +61,7 @@ def process_video_to_circle(input_path: str, output_path: str, resolution: int =
                         video, audio, output_path,
                         vcodec='libx264', acodec='aac', pix_fmt='yuv420p',
                         crf=crf, preset=preset, maxrate='2500k', bufsize='5000k',
-                        movflags='+faststart', **{'b:a': '192k', 'ar': '48000', 'shortest': None}
+                        movflags='+faststart', **{'b:a': '192k', 'ar': '48000', 'shortest': None, **duration_limit_kwargs}
                     )
                     .overwrite_output()
                     .run(capture_stdout=True, capture_stderr=True)
@@ -61,7 +75,7 @@ def process_video_to_circle(input_path: str, output_path: str, resolution: int =
                         video, audio, output_path,
                         vcodec='libx264', acodec='aac', pix_fmt='yuv420p',
                         crf=crf, preset=preset, maxrate='2500k', bufsize='5000k',
-                        movflags='+faststart', **{'b:a': '192k', 'ar': '48000', 'shortest': None}
+                        movflags='+faststart', **{'b:a': '192k', 'ar': '48000', 'shortest': None, **duration_limit_kwargs}
                     )
                     .overwrite_output()
                     .run(capture_stdout=True, capture_stderr=True)
@@ -74,7 +88,8 @@ def process_video_to_circle(input_path: str, output_path: str, resolution: int =
                     video, output_path,
                     vcodec='libx264', pix_fmt='yuv420p',
                     crf=crf, preset=preset, maxrate='2500k', bufsize='5000k',
-                    movflags='+faststart', an=None
+                    movflags='+faststart', an=None,
+                    **duration_limit_kwargs
                 )
                 .overwrite_output()
                 .run(capture_stdout=True, capture_stderr=True)

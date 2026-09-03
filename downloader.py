@@ -1,0 +1,92 @@
+import os
+import uuid
+import re
+import logging
+import asyncio
+import yt_dlp
+
+logger = logging.getLogger(__name__)
+
+# Регулярное выражение для извлечения HTTP/HTTPS ссылок
+URL_REGEX = re.compile(r'https?://[^\s<>"]+')
+
+# Поддерживаемые платформы видео
+VIDEO_DOMAINS = [
+    'tiktok.com',
+    'instagram.com',
+    'youtube.com',
+    'youtu.be',
+    'vk.com',
+    'vkvideo.ru',
+    'x.com',
+    'twitter.com',
+    'pinterest.com',
+    'pin.it'
+]
+
+def extract_video_url(text: str) -> str | None:
+    """Ищет первую подходящую ссылку на поддерживаемый видео-сервис."""
+    if not text:
+        return None
+    matches = URL_REGEX.findall(text)
+    for match in matches:
+        clean_url = match.strip()
+        lower_url = clean_url.lower()
+        if any(domain in lower_url for domain in VIDEO_DOMAINS):
+            return clean_url
+    return None
+
+def _sync_download(url: str, output_path: str) -> dict:
+    """
+    Синхронное скачивание видео через yt-dlp с контролем размера.
+    Для TikTok автоматически забирает видео без водяных знаков.
+    """
+    ydl_opts = {
+        'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
+        'outtmpl': output_path,
+        'merge_output_format': 'mp4',
+        'max_filesize': 50 * 1024 * 1024,  # лимит 50 МБ для Telegram
+        'quiet': True,
+        'no_warnings': True,
+        'noplaylist': True,
+        'socket_timeout': 25,
+    }
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if not info:
+                return {'success': False, 'error': 'Не удалось получить информацию о видео'}
+            
+            # yt-dlp может добавить расширение к шаблону
+            actual_file = output_path
+            if not os.path.exists(actual_file):
+                for ext in ['mp4', 'mkv', 'webm', 'mov']:
+                    candidate = f"{output_path}.{ext}"
+                    if os.path.exists(candidate):
+                        actual_file = candidate
+                        break
+            
+            if not os.path.exists(actual_file) or os.path.getsize(actual_file) == 0:
+                return {'success': False, 'error': 'Файл не был сохранен'}
+            
+            title = info.get('title') or 'Видео'
+            duration = int(info.get('duration') or 0)
+            
+            return {
+                'success': True,
+                'filepath': actual_file,
+                'title': title,
+                'duration': duration
+            }
+    except yt_dlp.utils.DownloadError as e:
+        logger.warning(f"Ошибка yt-dlp при скачивании {url}: {e}")
+        return {'success': False, 'error': 'Не удалось скачать видео. Возможно, профиль приватный или видео удалено.'}
+    except Exception as e:
+        logger.error(f"Непредвиденная ошибка при скачивании {url}: {e}", exc_info=True)
+        return {'success': False, 'error': str(e)}
+
+async def download_video(url: str, temp_dir: str = "temp") -> dict:
+    """Асинхронная обертка для скачивания видео."""
+    os.makedirs(temp_dir, exist_ok=True)
+    out_file = os.path.join(temp_dir, f"dl_{uuid.uuid4()}.mp4")
+    return await asyncio.to_thread(_sync_download, url, out_file)

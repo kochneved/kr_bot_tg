@@ -10,12 +10,13 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatAction
 from aiogram.filters import CommandStart, Command
-from aiogram.types import FSInputFile, Message
+from aiogram.types import FSInputFile, Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.exceptions import TelegramBadRequest
 
 # Импорт твоих модулей
 from converter import process_video_to_circle
 from database import init_db, add_or_update_user, count_total_users
+from downloader import extract_video_url, download_video
 
 # --- Настройки ---
 load_dotenv()
@@ -86,12 +87,10 @@ async def safe_remove(path):
 async def send_welcome(message: Message):
     welcome_text = (
         "<b>Салют!</b>\n\n"
-        "Этот бот превращает видео и GIF в кружки.\n\n"
-        "<b>Пара моментов:</b>\n"
-        f"• Файл должен быть <b>не больше {FILE_SIZE_LIMIT_MB} МБ</b>.\n"
-        f"• Длительность: <b>до {VIDEO_DURATION_LIMIT_SECONDS} секунд</b> (ограничение Telegram).\n"
-        "• Можно присылать видео, GIF или файлы.\n\n"
-        "Просто отправь мне медиа, чтобы начать!"
+        "Я умею две вещи:\n"
+        "1. <b>Делать кружки:</b> просто отправь мне видео или GIF (до 60 сек, до 20 МБ).\n"
+        "2. <b>Скачивать видео:</b> отправь ссылку на TikTok, Shorts, Reels, VK — я скачаю видео, а под ним будет кнопка, чтобы в 1 клик сделать кружок! 🔘\n\n"
+        "Просто отправь видео или ссылку, чтобы начать!"
     )
     await message.answer(welcome_text)
 
@@ -198,6 +197,105 @@ async def handle_document(message: Message):
 @dp.message(F.animation)
 async def handle_animation(message: Message):
     await process_media_message(message, message.animation.file_id, message.animation.file_size, message.animation.duration)
+
+@dp.message(F.text)
+async def handle_text_link(message: Message):
+    """Обработка текстовых ссылок на TikTok, Shorts, Reels, VK."""
+    url = extract_video_url(message.text)
+    if not url:
+        return
+
+    status_msg = await message.reply("⏳ Скачиваю видео по ссылке...")
+    await bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+
+    download_res = await download_video(url, temp_dir=temp_dir)
+    if not download_res.get('success'):
+        err = download_res.get('error', 'Не удалось скачать видео.')
+        await status_msg.edit_text(f"❌ {err}")
+        return
+
+    filepath = download_res['filepath']
+    title = download_res.get('title', 'Видео')
+    duration = download_res.get('duration', 0)
+
+    try:
+        # Лимит Telegram на отправку обычного видео ботом (50 МБ)
+        if os.path.getsize(filepath) > 50 * 1024 * 1024:
+            await status_msg.edit_text("❌ Скачанное видео превышает лимит отправки Telegram (50 МБ).")
+            return
+
+        # Инлайн-кнопка для создания кружка в 1 клик
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[[
+                InlineKeyboardButton(text="🔘 Сделать кружок", callback_data="make_circle")
+            ]]
+        )
+
+        caption = f"🎬 <b>{title}</b>"
+        if duration > 60:
+            caption += f"\n<i>(Длительность: {duration} сек. Для кружка автоматически возьмутся первые 60 сек)</i>"
+
+        await message.reply_video(
+            video=FSInputFile(filepath),
+            caption=caption,
+            reply_markup=keyboard
+        )
+        await bot.delete_message(chat_id=message.chat.id, message_id=status_msg.message_id)
+
+    except Exception as e:
+        logging.error(f"Ошибка при отправке скачанного видео: {e}", exc_info=True)
+        await status_msg.edit_text("❌ Произошла ошибка при отправке видео.")
+    finally:
+        await safe_remove(filepath)
+
+@dp.callback_query(F.data == "make_circle")
+async def handle_make_circle_callback(callback: CallbackQuery):
+    """Превращает ранее отправленное ботом видео в кружок по нажатию кнопки."""
+    msg = callback.message
+    if not msg or not msg.video:
+        await callback.answer("Видео не найдено", show_alert=True)
+        return
+
+    video = msg.video
+    if video.file_size and video.file_size > FILE_SIZE_LIMIT_BYTES:
+        await callback.answer(f"❌ Видео больше {FILE_SIZE_LIMIT_MB} МБ", show_alert=True)
+        return
+
+    await callback.answer("🧙‍♂️ Делаю кружок...")
+    status_msg = await msg.reply("🧙‍♂️ Колдую над кружочком...")
+    await bot.send_chat_action(msg.chat.id, ChatAction.RECORD_VIDEO_NOTE)
+
+    input_path = os.path.join(temp_dir, f"{uuid.uuid4()}.mp4")
+    output_path = os.path.join(temp_dir, f"{uuid.uuid4()}_circle.mp4")
+
+    try:
+        await bot.download(file=video.file_id, destination=input_path)
+
+        success = await asyncio.wait_for(
+            asyncio.to_thread(process_video_to_circle, input_path, output_path),
+            timeout=CONVERSION_TIMEOUT_SECONDS
+        )
+
+        if success and os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+            try:
+                await msg.reply_video_note(FSInputFile(output_path))
+                await bot.delete_message(chat_id=msg.chat.id, message_id=status_msg.message_id)
+            except TelegramBadRequest as e:
+                if "VOICE_MESSAGES_FORBIDDEN" in e.message:
+                    await status_msg.edit_text(
+                        "Я не смог отправить кружок из-за настроек приватности. 😟\n"
+                        "Разреши голосовые сообщения в настройках Telegram."
+                    )
+                else:
+                    raise e
+        else:
+            await status_msg.edit_text("Ошибка при создании кружка 😟")
+    except Exception as e:
+        logging.error(f"Ошибка создания кружка по кнопке: {e}", exc_info=True)
+        await status_msg.edit_text("Ой, что-то пошло не так при создании кружочка 🛠️")
+    finally:
+        await safe_remove(input_path)
+        await safe_remove(output_path)
 
 # --- Точка запуска ---
 async def main():
