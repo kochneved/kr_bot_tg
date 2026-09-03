@@ -1,0 +1,18 @@
+services:
+  kr_bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kr_bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DB_PATH=/app/data/bot_users.db
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

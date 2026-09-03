@@ -2,18 +2,34 @@
 import sqlite3
 import os
 
-# Указываем, что файл базы данных будет лежать в той же папке
-DB_PATH = 'bot_users.db'
+# Путь к базе данных можно переопределить через переменную окружения (для Docker: /app/data/bot_users.db)
+DB_PATH = os.getenv('DB_PATH', 'data/bot_users.db')
+
+def get_db_path():
+    """Возвращает актуальный путь к БД с поддержкой обратной совместимости."""
+    if os.path.exists(DB_PATH):
+        return DB_PATH
+    if os.path.exists('bot_users.db'):
+        return 'bot_users.db'
+    return DB_PATH
 
 def get_connection():
     """Подключается к базе данных."""
-    conn = sqlite3.connect(DB_PATH)
+    path = get_db_path()
+    db_dir = os.path.dirname(path)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
 
 def init_db():
     """Создает таблицы в базе, если их нет."""
-    if os.path.exists(DB_PATH):
+    path = get_db_path()
+    db_dir = os.path.dirname(path)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    if os.path.exists(path):
         return # База уже создана
     conn = get_connection()
     cursor = conn.cursor()
