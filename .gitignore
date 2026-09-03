@@ -7,4 +7,4 @@ temp/
 data/
 *.bak
 *cookies*
-*.txt
+!requirements.txt
