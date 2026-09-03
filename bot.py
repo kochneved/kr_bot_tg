@@ -243,9 +243,16 @@ async def handle_text_link(message: Message):
         if duration > 60:
             caption += f"\n<i>(Длительность: {duration} сек. Для кружка автоматически возьмутся первые 60 сек)</i>"
 
+        width = download_res.get('width')
+        height = download_res.get('height')
+
         await message.reply_video(
             video=FSInputFile(filepath),
             caption=caption,
+            duration=int(duration) if duration else None,
+            width=int(width) if width else None,
+            height=int(height) if height else None,
+            supports_streaming=True,
             reply_markup=keyboard
         )
         await bot.delete_message(chat_id=message.chat.id, message_id=status_msg.message_id)

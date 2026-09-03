@@ -83,12 +83,58 @@ def _sync_download(url: str, output_path: str) -> dict:
             
             title = info.get('title') or 'Видео'
             duration = int(info.get('duration') or 0)
-            
+            width = info.get('width')
+            height = info.get('height')
+
+            # Проверяем совместимость с Telegram / iOS (требуется H.264 и yuv420p)
+            try:
+                import ffmpeg
+                probe = ffmpeg.probe(actual_file)
+                video_stream = next((s for s in probe.get('streams', []) if s.get('codec_type') == 'video'), None)
+                if video_stream:
+                    vcodec = video_stream.get('codec_name', '').lower()
+                    pix_fmt = video_stream.get('pix_fmt', '')
+                    width = int(video_stream.get('width', 0)) or width
+                    height = int(video_stream.get('height', 0)) or height
+                    if not duration and 'duration' in video_stream:
+                        try:
+                            duration = int(float(video_stream['duration']))
+                        except Exception:
+                            pass
+
+                    # Если кодек не H.264 (например, VP9 или AV1) — транскодируем для гарантированной работы на iOS / Telegram
+                    if vcodec != 'h264' or pix_fmt != 'yuv420p':
+                        logger.info(f"Обнаружен кодек {vcodec} ({pix_fmt}). Конвертирую в совместимый H.264 для iOS...")
+                        transcoded_file = f"{actual_file}_compat.mp4"
+                        (
+                            ffmpeg
+                            .input(actual_file)
+                            .output(
+                                transcoded_file,
+                                vcodec='libx264',
+                                pix_fmt='yuv420p',
+                                preset='fast',
+                                crf=20,
+                                acodec='copy',
+                                movflags='+faststart'
+                            )
+                            .overwrite_output()
+                            .run(capture_stdout=True, capture_stderr=True)
+                        )
+                        if os.path.exists(transcoded_file) and os.path.getsize(transcoded_file) > 0:
+                            if os.path.exists(actual_file):
+                                os.remove(actual_file)
+                            actual_file = transcoded_file
+            except Exception as e:
+                logger.warning(f"Ошибка при проверке/нормализации видеоформата: {e}")
+
             return {
                 'success': True,
                 'filepath': actual_file,
                 'title': title,
-                'duration': duration
+                'duration': duration,
+                'width': width,
+                'height': height
             }
     except yt_dlp.utils.DownloadError as e:
         err_str = str(e)
