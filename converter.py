@@ -183,3 +183,29 @@ def compress_video_to_size(input_path: str, output_path: str, target_size_mb: in
     except Exception as e:
         logging.error(f"Ошибка при сжатии видео: {e}", exc_info=True)
         return False
+
+def normalize_video_compat(input_path: str, output_path: str) -> bool:
+    """
+    Транскодирует видео в стандартный H.264 yuv420p + faststart с сохранением аудио (copy).
+    Обеспечивает 100% совместимость с iOS и Telegram.
+    """
+    try:
+        (
+            ffmpeg
+            .input(input_path)
+            .output(
+                output_path,
+                vcodec='libx264',
+                pix_fmt='yuv420p',
+                preset='fast',
+                crf=20,
+                acodec='copy',
+                movflags='+faststart'
+            )
+            .overwrite_output()
+            .run(capture_stdout=True, capture_stderr=True)
+        )
+        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
+    except Exception as e:
+        logging.error(f"Ошибка при нормализации видео в H.264: {e}", exc_info=True)
+        return False

@@ -14,7 +14,7 @@ from aiogram.types import FSInputFile, Message, InlineKeyboardMarkup, InlineKeyb
 from aiogram.exceptions import TelegramBadRequest
 
 # Импорт твоих модулей
-from converter import process_video_to_circle, compress_video_to_size
+from converter import process_video_to_circle, compress_video_to_size, normalize_video_compat
 from database import init_db, add_or_update_user, count_total_users
 from downloader import extract_video_url, download_video
 
@@ -198,39 +198,59 @@ async def handle_document(message: Message):
 async def handle_animation(message: Message):
     await process_media_message(message, message.animation.file_id, message.animation.file_size, message.animation.duration)
 
+async def safe_edit_status(msg: Message, text: str):
+    """Безопасно обновляет статусное сообщение без падений."""
+    try:
+        await msg.edit_text(text)
+    except Exception:
+        pass
+
 @dp.message(F.text)
 async def handle_text_link(message: Message):
-    """Обработка текстовых ссылок на TikTok, Shorts, Reels, VK."""
+    """Обработка текстовых ссылок на TikTok, Shorts, Reels, VK с динамическим статусом."""
     url = extract_video_url(message.text)
     if not url:
         return
 
-    status_msg = await message.reply("⏳ Скачиваю видео по ссылке...")
+    status_msg = await message.reply("⏳ Скачиваю видео...")
     await bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
 
     download_res = await download_video(url, temp_dir=temp_dir)
     if not download_res.get('success'):
         err = download_res.get('error', 'Не удалось скачать видео.')
-        await status_msg.edit_text(f"❌ {err}")
+        await safe_edit_status(status_msg, f"❌ {err}")
         return
 
     filepath = download_res['filepath']
     title = download_res.get('title', 'Видео')
     duration = download_res.get('duration', 0)
+    width = download_res.get('width')
+    height = download_res.get('height')
+    needs_transcode = download_res.get('needs_transcode', False)
 
     try:
-        # Если видео больше 48 МБ — сжимаем его до 45 МБ через FFmpeg перед отправкой
-        if os.path.getsize(filepath) > 48 * 1024 * 1024:
-            await status_msg.edit_text("⏳ Видео больше 50 МБ, оптимизирую для Telegram...")
-            compressed_path = os.path.join(temp_dir, f"cmp_{uuid.uuid4()}.mp4")
-            compressed_success = await asyncio.to_thread(compress_video_to_size, filepath, compressed_path, 45)
-            if compressed_success and os.path.exists(compressed_path) and os.path.getsize(compressed_path) <= 50 * 1024 * 1024:
-                await safe_remove(filepath)
-                filepath = compressed_path
-            else:
-                await safe_remove(compressed_path)
-                await status_msg.edit_text("❌ Видео слишком тяжелое и превышает лимит Telegram (50 МБ).")
-                return
+        # Если видео требует сжатия (> 48 МБ) или нормализации для iOS (H.264)
+        file_size = os.path.getsize(filepath)
+        if file_size > 48 * 1024 * 1024 or needs_transcode:
+            await safe_edit_status(status_msg, "⏳ Оптимизирую для Telegram...")
+            await bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+
+            if file_size > 48 * 1024 * 1024:
+                compressed_path = os.path.join(temp_dir, f"cmp_{uuid.uuid4()}.mp4")
+                compressed_success = await asyncio.to_thread(compress_video_to_size, filepath, compressed_path, 45)
+                if compressed_success and os.path.exists(compressed_path) and os.path.getsize(compressed_path) <= 50 * 1024 * 1024:
+                    await safe_remove(filepath)
+                    filepath = compressed_path
+                else:
+                    await safe_remove(compressed_path)
+                    await safe_edit_status(status_msg, "❌ Видео слишком тяжелое и превышает лимит Telegram (50 МБ).")
+                    return
+            elif needs_transcode:
+                compat_path = os.path.join(temp_dir, f"h264_{uuid.uuid4()}.mp4")
+                compat_success = await asyncio.to_thread(normalize_video_compat, filepath, compat_path)
+                if compat_success and os.path.exists(compat_path) and os.path.getsize(compat_path) > 0:
+                    await safe_remove(filepath)
+                    filepath = compat_path
 
         # Инлайн-кнопка для создания кружка в 1 клик
         keyboard = InlineKeyboardMarkup(
@@ -243,8 +263,8 @@ async def handle_text_link(message: Message):
         if duration > 60:
             caption += f"\n<i>(Длительность: {duration} сек. Для кружка автоматически возьмутся первые 60 сек)</i>"
 
-        width = download_res.get('width')
-        height = download_res.get('height')
+        await safe_edit_status(status_msg, "⏳ Отправляю видео...")
+        await bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
 
         await message.reply_video(
             video=FSInputFile(filepath),
@@ -258,8 +278,8 @@ async def handle_text_link(message: Message):
         await bot.delete_message(chat_id=message.chat.id, message_id=status_msg.message_id)
 
     except Exception as e:
-        logging.error(f"Ошибка при отправке скачанного видео: {e}", exc_info=True)
-        await status_msg.edit_text("❌ Произошла ошибка при отправке видео.")
+        logging.error(f"Ошибка при обработке/отправке видео: {e}", exc_info=True)
+        await safe_edit_status(status_msg, "❌ Произошла ошибка при отправке видео.")
     finally:
         await safe_remove(filepath)
 
